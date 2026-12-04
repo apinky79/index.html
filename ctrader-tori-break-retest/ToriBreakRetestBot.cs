@@ -369,6 +369,13 @@ namespace cAlgo.Robots
 
         private void TryEnter(TradeType direction, int signalBarIndex)
         {
+            int groupOpen = Positions.Count(p =>
+                p.SymbolName != null
+                && p.Label != null
+                && p.Label.StartsWith(PositionGroupPrefix, StringComparison.Ordinal));
+            if (groupOpen >= MaxGroupPositions)
+                return;
+
             double entry = direction == TradeType.Buy ? Symbol.Ask : Symbol.Bid;
             double stop = ComputeStopLoss(direction, Bars.OpenTimes[signalBarIndex]);
             if (double.IsNaN(stop) || Math.Abs(entry - stop) < Symbol.PipSize)
@@ -529,7 +536,7 @@ namespace cAlgo.Robots
                     ? (!pos.StopLoss.HasValue || newStop > pos.StopLoss.Value)
                     : (!pos.StopLoss.HasValue || newStop < pos.StopLoss.Value);
                 if (improves)
-                    ModifyPosition(pos, newStop, pos.TakeProfit);
+                    ModifyPosition(pos, newStop, pos.TakeProfit, ProtectionType.Absolute);
             }
         }
 
