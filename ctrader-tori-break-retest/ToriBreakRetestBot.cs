@@ -6,25 +6,31 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using cAlgo.API;
-using cAlgo.API.Internals;
 
 namespace cAlgo.Robots
 {
+    public enum ToriMarketPreset
+    {
+        Custom,
+        Auto,
+        EurUsd,
+        GbpUsd,
+        XauUsd,
+        WtiUsd
+    }
+
+    public enum ToriExitStyle
+    {
+        OpposingTrendLineOnly,
+        TakeProfitAtSupportResistance,
+        EitherFirst
+    }
+
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None, AddIndicators = false)]
     public class ToriBreakRetestBot : Robot
     {
-        public enum MarketPreset
-        {
-            Custom,
-            Auto,
-            EurUsd,
-            GbpUsd,
-            XauUsd,
-            WtiUsd
-        }
-
-        [Parameter("Market preset (tolerances)", DefaultValue = MarketPreset.Auto)]
-        public MarketPreset Market { get; set; }
+        [Parameter("Market preset (tolerances)", DefaultValue = ToriMarketPreset.Auto)]
+        public ToriMarketPreset Market { get; set; }
 
         // —— Timeframes (top-down: set Structure ≥ Analysis ≥ chart TF) ——
         [Parameter("Analysis Time Frame", DefaultValue = "Daily")]
@@ -68,16 +74,8 @@ namespace cAlgo.Robots
         [Parameter("Stop buffer beyond safety line (pips)", DefaultValue = 3, MinValue = 0)]
         public double StopBufferPips { get; set; }
 
-        // —— Exit ——
-        public enum ExitStyle
-        {
-            OpposingTrendLineOnly,
-            TakeProfitAtSupportResistance,
-            EitherFirst
-        }
-
-        [Parameter("Exit style", DefaultValue = ExitStyle.EitherFirst)]
-        public ExitStyle ExitMode { get; set; }
+        [Parameter("Exit style", DefaultValue = ToriExitStyle.EitherFirst)]
+        public ToriExitStyle ExitMode { get; set; }
 
         [Parameter("SR lookback (structure bars)", DefaultValue = 80, MinValue = 20)]
         public int SrLookback { get; set; }
@@ -135,13 +133,14 @@ namespace cAlgo.Robots
         private double _maxSpreadPipsEffective;
         private int _setupTimeoutEffective;
 
-        private TrendLine _actionLine;
-        private TrendLine _safetyLine;
-        private TrendLine _supportLine;
-        private TrendLine _resistLine;
-        private TrendLine _activeSafetyLine;
-        private TrendLine _brokenLine;
-        private TrendLine _lockedSafetyLine;
+        private ToriTrendLine _actionLine;
+        private ToriTrendLine _safetyLine;
+        private ToriTrendLine _supportLine;
+        private ToriTrendLine _resistLine;
+        private ToriTrendLine _activeSafetyLine;
+        private ToriTrendLine _brokenLine;
+        private ToriTrendLine _lockedSafetyLine;
+        private readonly List<string> _drawnObjectNames = new List<string>();
         private List<SwingPoint> _chartSwingHighs = new List<SwingPoint>();
         private List<SwingPoint> _chartSwingLows = new List<SwingPoint>();
         private SetupState _state = SetupState.Idle;
@@ -261,7 +260,7 @@ namespace cAlgo.Robots
                 {
                     _retestBarTime = Bars.OpenTimes[i];
                     _state = SetupState.Retested;
-                    MarkStep("retest", i, ChartIconType.Circle, Color.Gold);
+                    MarkStep("retest", i, ChartIconType.Star, Color.Goldenrod);
                     if (!EntryAfterRetestClose && ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
                         TryEnter(_pendingDirection.Value, i);
                 }
@@ -310,7 +309,7 @@ namespace cAlgo.Robots
             }
         }
 
-        private void BeginBreak(TradeType direction, TrendLine line, int barIndex)
+        private void BeginBreak(TradeType direction, ToriTrendLine line, int barIndex)
         {
             _state = SetupState.Broken;
             _pendingDirection = direction;
@@ -372,7 +371,7 @@ namespace cAlgo.Robots
             int groupOpen = Positions.Count(p =>
                 p.SymbolName != null
                 && p.Label != null
-                && p.Label.StartsWith(PositionGroupPrefix, StringComparison.Ordinal));
+                && p.Label.StartsWith(PositionGroupPrefix));
             if (groupOpen >= MaxGroupPositions)
                 return;
 
@@ -385,7 +384,7 @@ namespace cAlgo.Robots
             }
 
             double? tp = null;
-            if (ExitMode == ExitStyle.TakeProfitAtSupportResistance || ExitMode == ExitStyle.EitherFirst)
+            if (ExitMode == ToriExitStyle.TakeProfitAtSupportResistance || ExitMode == ToriExitStyle.EitherFirst)
             {
                 var tpLevel = ComputeTakeProfit(direction, entry);
                 if (tpLevel.HasValue)
@@ -399,7 +398,12 @@ namespace cAlgo.Robots
                 return;
             }
 
-            var result = ExecuteMarketOrder(direction, SymbolName, volume, BotLabel, stop, tp);
+            double stopLossPips = Math.Abs(entry - stop) / Symbol.PipSize;
+            double? takeProfitPips = null;
+            if (tp.HasValue)
+                takeProfitPips = Math.Abs(tp.Value - entry) / Symbol.PipSize;
+
+            var result = ExecuteMarketOrder(direction, SymbolName, volume, BotLabel, stopLossPips, takeProfitPips);
             if (result.IsSuccessful)
             {
                 _state = SetupState.Entered;
@@ -426,7 +430,7 @@ namespace cAlgo.Robots
             return line + _stopBuffer;
         }
 
-        private TrendLine ResolveSafetyLine()
+        private ToriTrendLine ResolveSafetyLine()
         {
             if (_lockedSafetyLine != null)
                 return _lockedSafetyLine;
@@ -444,7 +448,7 @@ namespace cAlgo.Robots
                 var lows = swings.Where(s => !s.IsHigh).OrderByDescending(s => s.Index).Take(2).ToList();
                 if (lows.Count == 2)
                 {
-                    var tight = TrendLine.FromSwings(lows[1], lows[0], LineKind.UprisingSupport, _structureBars, _pierceTol);
+                    var tight = ToriTrendLine.FromSwings(lows[1], lows[0], LineKind.UprisingSupport, _structureBars, _pierceTol);
                     if (tight != null)
                         return tight;
                 }
@@ -454,7 +458,7 @@ namespace cAlgo.Robots
                 var highs = swings.Where(s => s.IsHigh).OrderByDescending(s => s.Index).Take(2).ToList();
                 if (highs.Count == 2)
                 {
-                    var tight = TrendLine.FromSwings(highs[1], highs[0], LineKind.DownResistance, _structureBars, _pierceTol);
+                    var tight = ToriTrendLine.FromSwings(highs[1], highs[0], LineKind.DownResistance, _structureBars, _pierceTol);
                     if (tight != null)
                         return tight;
                 }
@@ -463,7 +467,7 @@ namespace cAlgo.Robots
             return OpposingLineForPendingTrade() ?? _safetyLine;
         }
 
-        private TrendLine OpposingLineForPendingTrade()
+        private ToriTrendLine OpposingLineForPendingTrade()
         {
             TradeType? dir = _pendingDirection;
             if (HasOpenPosition())
@@ -501,8 +505,8 @@ namespace cAlgo.Robots
             double line = safety.PriceAt(Bars.OpenTimes[i]);
             double close = Bars.ClosePrices[i];
 
-            bool checkOpposingLine = ExitMode == ExitStyle.OpposingTrendLineOnly
-                || ExitMode == ExitStyle.EitherFirst;
+            bool checkOpposingLine = ExitMode == ToriExitStyle.OpposingTrendLineOnly
+                || ExitMode == ToriExitStyle.EitherFirst;
             if (checkOpposingLine)
             {
                 bool lineBroken;
@@ -577,29 +581,30 @@ namespace cAlgo.Robots
             _setupTimeoutEffective = SetupTimeoutBars;
 
             var preset = Market;
-            if (preset == MarketPreset.Auto)
+            if (preset == ToriMarketPreset.Auto)
                 preset = DetectMarketPreset(SymbolName);
 
-            if (preset != MarketPreset.Custom)
+            if (preset != ToriMarketPreset.Custom)
             {
                 switch (preset)
                 {
-                    case MarketPreset.EurUsd:
+                    case ToriMarketPreset.EurUsd:
                         pierce = 1.0; retest = 3; stopBuf = 2; tpOff = 2; maxSpread = 2.5; _setupTimeoutEffective = 150;
                         break;
-                    case MarketPreset.GbpUsd:
+                    case ToriMarketPreset.GbpUsd:
                         pierce = 1.5; retest = 4; stopBuf = 2.5; tpOff = 3; maxSpread = 3.5; _setupTimeoutEffective = 150;
                         break;
-                    case MarketPreset.XauUsd:
+                    case ToriMarketPreset.XauUsd:
                         pierce = 10; retest = 40; stopBuf = 20; tpOff = 15; maxSpread = 55; _setupTimeoutEffective = 90;
                         break;
-                    case MarketPreset.WtiUsd:
+                    case ToriMarketPreset.WtiUsd:
                         pierce = 6; retest = 25; stopBuf = 12; tpOff = 10; maxSpread = 40; _setupTimeoutEffective = 100;
                         break;
                 }
 
-                Print("ToriBRT preset: {0} on {1} — pierce {2} pips, retest {3}, max spread {4} pips (broker pip size {5}).",
-                    preset, SymbolName, pierce, retest, maxSpread, Symbol.PipSize);
+                Print(string.Format(
+                    "ToriBRT preset: {0} on {1} pierce {2} retest {3} maxSpread {4} pipSize {5}",
+                    preset, SymbolName, pierce, retest, maxSpread, Symbol.PipSize));
             }
 
             _pierceTol = pierce * Symbol.PipSize;
@@ -609,18 +614,18 @@ namespace cAlgo.Robots
             _maxSpreadPipsEffective = maxSpread;
         }
 
-        private static MarketPreset DetectMarketPreset(string symbolName)
+        private static ToriMarketPreset DetectMarketPreset(string symbolName)
         {
             var s = symbolName.ToUpperInvariant().Replace(" ", "");
             if (s.Contains("EURUSD"))
-                return MarketPreset.EurUsd;
+                return ToriMarketPreset.EurUsd;
             if (s.Contains("GBPUSD"))
-                return MarketPreset.GbpUsd;
+                return ToriMarketPreset.GbpUsd;
             if (s.Contains("XAU") || s.Contains("GOLD"))
-                return MarketPreset.XauUsd;
+                return ToriMarketPreset.XauUsd;
             if (s.Contains("WTI") || s.Contains("USOIL") || s.Contains("XTI") || s.Contains("OIL"))
-                return MarketPreset.WtiUsd;
-            return MarketPreset.Custom;
+                return ToriMarketPreset.WtiUsd;
+            return ToriMarketPreset.Custom;
         }
 
         private string DrawPrefix => BotLabel + "_";
@@ -633,7 +638,7 @@ namespace cAlgo.Robots
             PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.LimeGreen, 2, LineStyle.Solid);
             PaintTrendLine(DrawPrefix + "res", _resistLine, Color.OrangeRed, 2, LineStyle.Solid);
             PaintTrendLine(DrawPrefix + "broken", _brokenLine, Color.White, 3, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Gold, 2, LineStyle.Lines);
+            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Goldenrod, 2, LineStyle.DotsRare);
 
             if (DrawSwingPoints)
             {
@@ -649,7 +654,7 @@ namespace cAlgo.Robots
                 foreach (var s in _chartSwingLows)
                 {
                     var id = DrawPrefix + "sl" + n;
-                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.DimGray);
+                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.Silver);
                     n++;
                 }
             }
@@ -672,7 +677,7 @@ namespace cAlgo.Robots
             }
         }
 
-        private void PaintTrendLine(string id, TrendLine line, Color color, int thickness, LineStyle style)
+        private void PaintTrendLine(string id, ToriTrendLine line, Color color, int thickness, LineStyle style)
         {
             if (line == null)
             {
@@ -685,6 +690,13 @@ namespace cAlgo.Robots
             var tFar = Bars.OpenTimes[anchor].AddTicks(period.Ticks * LineExtensionBars);
             double pFar = line.PriceAt(tFar);
             Chart.DrawTrendLine(id, line.T0, line.P0, tFar, pFar, color, thickness, style);
+            TrackDrawnObject(id);
+        }
+
+        private void TrackDrawnObject(string id)
+        {
+            if (!_drawnObjectNames.Contains(id))
+                _drawnObjectNames.Add(id);
         }
 
         private TimeSpan GetBarPeriod()
@@ -707,15 +719,14 @@ namespace cAlgo.Robots
                 y = Bars.ClosePrices[barIndex];
             var id = DrawPrefix + step + "_" + Bars.OpenTimes[barIndex].Ticks;
             Chart.DrawIcon(id, icon, Bars.OpenTimes[barIndex], y, color);
+            TrackDrawnObject(id);
         }
 
         private void RemoveDrawingObjects()
         {
-            var toRemove = Chart.Objects.Where(o => o.Name != null && o.Name.StartsWith(DrawPrefix, StringComparison.Ordinal))
-                .Select(o => o.Name)
-                .ToList();
-            foreach (var name in toRemove)
+            foreach (var name in _drawnObjectNames)
                 Chart.RemoveObject(name);
+            _drawnObjectNames.Clear();
         }
 
         private static List<SwingPoint> FindSwings(Bars bars, int strength, int lookback)
@@ -744,7 +755,7 @@ namespace cAlgo.Robots
             return list;
         }
 
-        private TrendLine BestValidLine(List<SwingPoint> points, bool fromLows, Bars bars)
+        private ToriTrendLine BestValidLine(List<SwingPoint> points, bool fromLows, Bars bars)
         {
             if (points.Count < 2)
                 return null;
@@ -756,7 +767,7 @@ namespace cAlgo.Robots
                     var p1 = points[b];
                     var p2 = points[a];
                     var kind = fromLows ? LineKind.UprisingSupport : LineKind.DownResistance;
-                    var line = TrendLine.FromSwings(p1, p2, kind, bars, _pierceTol);
+                    var line = ToriTrendLine.FromSwings(p1, p2, kind, bars, _pierceTol);
                     if (line != null && line.TouchCount(bars, _pierceTol, SwingLookback) >= 2)
                         return line;
                 }
@@ -802,7 +813,7 @@ namespace cAlgo.Robots
             DownResistance
         }
 
-        private class TrendLine
+        private class ToriTrendLine
         {
             public DateTime T0 { get; private set; }
             public double P0 { get; private set; }
@@ -811,12 +822,12 @@ namespace cAlgo.Robots
             public LineKind Kind { get; private set; }
             public double Slope { get; private set; }
 
-            public static TrendLine FromSwings(SwingPoint older, SwingPoint newer, LineKind kind, Bars bars, double pierceTol)
+            public static ToriTrendLine FromSwings(SwingPoint older, SwingPoint newer, LineKind kind, Bars bars, double pierceTol)
             {
                 if (older.Time >= newer.Time)
                     return null;
 
-                var line = new TrendLine
+                var line = new ToriTrendLine
                 {
                     T0 = older.Time,
                     P0 = older.Price,
@@ -837,9 +848,9 @@ namespace cAlgo.Robots
                 return P0 + (P1 - P0) * (dt / dtLine);
             }
 
-            public TrendLine Clone()
+            public ToriTrendLine Clone()
             {
-                return new TrendLine
+                return new ToriTrendLine
                 {
                     T0 = T0,
                     P0 = P0,
