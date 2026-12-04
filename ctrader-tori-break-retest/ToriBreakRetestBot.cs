@@ -1,6 +1,5 @@
-// Tori Trades break & retest cBot — paste this ENTIRE file as your ONLY .cs in the robot project.
-// Class name must match cTrader (below: grokbot). Rename class if your project uses another name.
-#nullable disable
+// Tori Trades break-and-retest cBot. Paste as the ONLY .cs in this robot project.
+// Rename "grokbot" below if your cTrader class name is different.
 
 using System;
 using System.Collections.Generic;
@@ -26,13 +25,21 @@ namespace cAlgo
         EitherFirst
     }
 
+    public enum SetupState
+    {
+        Idle,
+        Broken,
+        Retested,
+        Entered
+    }
+
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
     public class ToriBreakRetestBot : Robot
     {
         [Parameter("Market preset (tolerances)", DefaultValue = ToriMarketPreset.Auto)]
         public ToriMarketPreset Market { get; set; }
 
-        // —— Timeframes (top-down: set Structure ≥ Analysis ≥ chart TF) ——
+        // Timeframes (top-down: Structure + Analysis + chart TF)
         [Parameter("Analysis Time Frame", DefaultValue = TimeFrame.Daily)]
         public TimeFrame AnalysisTimeFrame { get; set; }
 
@@ -51,7 +58,7 @@ namespace cAlgo
         [Parameter("Retest tolerance (pips)", DefaultValue = 5, MinValue = 1)]
         public double RetestTolerancePips { get; set; }
 
-        // —— Entry (3 criteria from video; all default ON — do not disable unless backtesting) ——
+        // Entry (3 criteria; keep all true for live trading)
         [Parameter("1 Break on candle CLOSE", DefaultValue = true)]
         public bool BreakOnClose { get; set; }
 
@@ -64,7 +71,7 @@ namespace cAlgo
         [Parameter("Cancel setup if line reclaimed (bars)", DefaultValue = 120, MinValue = 10)]
         public int SetupTimeoutBars { get; set; }
 
-        // —— Risk (1–2% from video) ——
+        // Risk (1-2% typical)
         [Parameter("Risk % of equity per trade", DefaultValue = 1.0, MinValue = 0.1, MaxValue = 5)]
         public double RiskPercent { get; set; }
 
@@ -92,7 +99,7 @@ namespace cAlgo
         [Parameter("Exit: lock safety line at entry", DefaultValue = false)]
         public bool LockSafetyLineAtEntry { get; set; }
 
-        // —— Trade control ——
+        // Trade control
         [Parameter("Label", DefaultValue = "ToriBRT")]
         public string BotLabel { get; set; }
 
@@ -134,14 +141,6 @@ namespace cAlgo
         private int _breakBarIndex;
         private int _barsInSetup;
 
-        private enum SetupState
-        {
-            Idle,
-            Broken,
-            Retested,
-            Entered
-        }
-
         protected override void OnStart()
         {
             _analysisBars = MarketData.GetBars(AnalysisTimeFrame);
@@ -170,7 +169,7 @@ namespace cAlgo
 
         private void RefreshTrendLines()
         {
-            // Top-down: macro swings on Analysis TF, structure detail on Structure TF (video: Monthly → … → 1H).
+            // Macro swings on Analysis TF; structure on Structure TF.
             var macroSwings = FindSwings(_analysisBars, SwingStrength, SwingLookback);
             var microSwings = FindSwings(_structureBars, SwingStrength, SwingLookback);
 
@@ -290,7 +289,6 @@ namespace cAlgo
             _barsInSetup = 0;
         }
 
-        /// <summary>Criterion 2: touched from far side; optional close must respect (not blow through).</summary>
         private bool IsRetestBar(TradeType direction, double lineAtBar, int i)
         {
             double close = Bars.ClosePrices[i];
@@ -315,7 +313,6 @@ namespace cAlgo
             return close > lineAtBar - _retestTol;
         }
 
-        /// <summary>Criterion 3 / trade side: close stays on breakout side of the broken line.</summary>
         private bool ConfirmsTradeSide(TradeType direction, double lineAtBar, int i)
         {
             double close = Bars.ClosePrices[i];
