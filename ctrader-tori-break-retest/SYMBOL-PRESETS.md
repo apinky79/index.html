@@ -1,6 +1,15 @@
 # Four-symbol setup (EURUSD, GBPUSD, XAUUSD, WTIUSD)
 
-Run **one cBot instance per chart** in cTrader (or Cloud). Same algo file; different symbol and **Label** so orders do not mix.
+## One algo, four markets — do you need four charts?
+
+**You need four *instances*, not four different bots.** The same `ToriBreakRetestBot` can run:
+
+- **Four local charts** (each H1, one symbol), or  
+- **Four cTrader Cloud** starts (no need to keep four charts open on your PC).
+
+Each instance = **one symbol**. The bot is **not** universal (single process, all symbols) in this repo yet — see [BRIGHTFUNDED.md](./BRIGHTFUNDED.md).
+
+Use a unique **Label** per instance (`ToriBRT_EUR`, etc.) and the same **Position group prefix** (`ToriBRT`) so **Max open positions (account-wide group)** caps total exposure across all four.
 
 Set **Market preset** to **Auto** (default) — the bot picks tolerances from the symbol name. Or choose **EurUsd / GbpUsd / XauUsd / WtiUsd** manually if your broker renames symbols (e.g. `GOLD` → **XauUsd**).
 

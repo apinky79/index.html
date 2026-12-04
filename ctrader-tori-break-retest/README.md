@@ -63,6 +63,8 @@ All steps use the **last closed candle** on your chart timeframe.
 
 Parameters: **Exit style**, **Exit: opposing line break uses candle CLOSE**, **Trail stop on new swings**, **Use tighter safety line** (steeper opposing line like her mini/micro YM demo).
 
+Multi-symbol (EURUSD, GBPUSD, gold, WTI): see **[SYMBOL-PRESETS.md](./SYMBOL-PRESETS.md)**. Use **Market preset = Auto** and a unique **Label** per chart.
+
 ## Install in cTrader
 
 1. Open **Algo** → **New** → **cBot**.

@@ -13,6 +13,19 @@ namespace cAlgo.Robots
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None, AddIndicators = false)]
     public class ToriBreakRetestBot : Robot
     {
+        public enum MarketPreset
+        {
+            Custom,
+            Auto,
+            EurUsd,
+            GbpUsd,
+            XauUsd,
+            WtiUsd
+        }
+
+        [Parameter("Market preset (tolerances)", DefaultValue = MarketPreset.Auto)]
+        public MarketPreset Market { get; set; }
+
         // —— Timeframes (top-down: set Structure ≥ Analysis ≥ chart TF) ——
         [Parameter("Analysis Time Frame", DefaultValue = "Daily")]
         public TimeFrame AnalysisTimeFrame { get; set; }
@@ -85,6 +98,12 @@ namespace cAlgo.Robots
         [Parameter("Label", DefaultValue = "ToriBRT")]
         public string BotLabel { get; set; }
 
+        [Parameter("Max open positions (account-wide group)", DefaultValue = 4, MinValue = 1, MaxValue = 20)]
+        public int MaxGroupPositions { get; set; }
+
+        [Parameter("Position group prefix (count open)", DefaultValue = "ToriBRT")]
+        public string PositionGroupPrefix { get; set; }
+
         [Parameter("Max spread (pips)", DefaultValue = 30, MinValue = 0)]
         public double MaxSpreadPips { get; set; }
 
@@ -112,6 +131,9 @@ namespace cAlgo.Robots
         private double _pierceTol;
         private double _retestTol;
         private double _stopBuffer;
+        private double _tpOffsetPrice;
+        private double _maxSpreadPipsEffective;
+        private int _setupTimeoutEffective;
 
         private TrendLine _actionLine;
         private TrendLine _safetyLine;
@@ -141,9 +163,7 @@ namespace cAlgo.Robots
         {
             _analysisBars = MarketData.GetBars(AnalysisTimeFrame);
             _structureBars = MarketData.GetBars(StructureTimeFrame);
-            _pierceTol = PierceTolerancePips * Symbol.PipSize;
-            _retestTol = RetestTolerancePips * Symbol.PipSize;
-            _stopBuffer = StopBufferPips * Symbol.PipSize;
+            ApplyMarketPreset();
         }
 
         protected override void OnStop()
@@ -157,7 +177,7 @@ namespace cAlgo.Robots
         protected override void OnBar()
         {
             // Index Bars.Count - 2 is always the last *closed* candle (Count - 1 is still forming).
-            if (MaxSpreadPips > 0 && Symbol.Spread / Symbol.PipSize > MaxSpreadPips)
+            if (_maxSpreadPipsEffective > 0 && Symbol.Spread / Symbol.PipSize > _maxSpreadPipsEffective)
                 return;
 
             RefreshTrendLines();
@@ -215,7 +235,7 @@ namespace cAlgo.Robots
             }
 
             _barsInSetup++;
-            if (_barsInSetup > SetupTimeoutBars)
+            if (_barsInSetup > _setupTimeoutEffective)
             {
                 ResetSetup("timeout");
                 return;
@@ -451,7 +471,7 @@ namespace cAlgo.Robots
         private double? ComputeTakeProfit(TradeType direction, double entry)
         {
             var levels = FindSupportResistanceLevels(_structureBars, SrLookback, SwingStrength, Symbol.PipSize);
-            double offset = TakeProfitOffsetPips * Symbol.PipSize;
+            double offset = _tpOffsetPrice;
 
             if (direction == TradeType.Buy)
             {
@@ -538,6 +558,62 @@ namespace cAlgo.Robots
             _barsInSetup = 0;
             if (!HasOpenPosition())
                 _lockedSafetyLine = null;
+        }
+
+        private void ApplyMarketPreset()
+        {
+            double pierce = PierceTolerancePips;
+            double retest = RetestTolerancePips;
+            double stopBuf = StopBufferPips;
+            double tpOff = TakeProfitOffsetPips;
+            double maxSpread = MaxSpreadPips;
+            _setupTimeoutEffective = SetupTimeoutBars;
+
+            var preset = Market;
+            if (preset == MarketPreset.Auto)
+                preset = DetectMarketPreset(SymbolName);
+
+            if (preset != MarketPreset.Custom)
+            {
+                switch (preset)
+                {
+                    case MarketPreset.EurUsd:
+                        pierce = 1.0; retest = 3; stopBuf = 2; tpOff = 2; maxSpread = 2.5; _setupTimeoutEffective = 150;
+                        break;
+                    case MarketPreset.GbpUsd:
+                        pierce = 1.5; retest = 4; stopBuf = 2.5; tpOff = 3; maxSpread = 3.5; _setupTimeoutEffective = 150;
+                        break;
+                    case MarketPreset.XauUsd:
+                        pierce = 10; retest = 40; stopBuf = 20; tpOff = 15; maxSpread = 55; _setupTimeoutEffective = 90;
+                        break;
+                    case MarketPreset.WtiUsd:
+                        pierce = 6; retest = 25; stopBuf = 12; tpOff = 10; maxSpread = 40; _setupTimeoutEffective = 100;
+                        break;
+                }
+
+                Print("ToriBRT preset: {0} on {1} — pierce {2} pips, retest {3}, max spread {4} pips (broker pip size {5}).",
+                    preset, SymbolName, pierce, retest, maxSpread, Symbol.PipSize);
+            }
+
+            _pierceTol = pierce * Symbol.PipSize;
+            _retestTol = retest * Symbol.PipSize;
+            _stopBuffer = stopBuf * Symbol.PipSize;
+            _tpOffsetPrice = tpOff * Symbol.PipSize;
+            _maxSpreadPipsEffective = maxSpread;
+        }
+
+        private static MarketPreset DetectMarketPreset(string symbolName)
+        {
+            var s = symbolName.ToUpperInvariant().Replace(" ", "");
+            if (s.Contains("EURUSD"))
+                return MarketPreset.EurUsd;
+            if (s.Contains("GBPUSD"))
+                return MarketPreset.GbpUsd;
+            if (s.Contains("XAU") || s.Contains("GOLD"))
+                return MarketPreset.XauUsd;
+            if (s.Contains("WTI") || s.Contains("USOIL") || s.Contains("XTI") || s.Contains("OIL"))
+                return MarketPreset.WtiUsd;
+            return MarketPreset.Custom;
         }
 
         private string DrawPrefix => BotLabel + "_";
