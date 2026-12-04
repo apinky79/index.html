@@ -22,6 +22,22 @@ This is not a plug-and-play duplicate of hand-drawn charts: trendlines are infer
 | Trail stop on new swings along safety line | **Trail stop on new swings** + modify SL toward the safety line. |
 | TradingView alerts / replay | Use cTrader **backtest** + **optimization** on your symbol (e.g. US30, US100, BTC). |
 
+## Candle closes + drawing on the chart
+
+**Yes — cTrader cBots can do both.**
+
+| What you see in the video | How the cBot does it |
+|---------------------------|----------------------|
+| Wait for the **candle to close** before acting | `OnBar()` runs only when a new bar opens, so `Bars.Count - 2` is always the **last fully closed** candle. `Break on close` / `Entry after retest close` use that bar’s **close** (not the live wick). |
+| Draw **action** and **safety** trendlines | `Chart.DrawTrendLine` — green support, red resistance, gold dashed **safety** line (updates when you use the tighter line). |
+| Swing **touch points** | Optional diamonds on fractal swing highs/lows used for line logic. |
+| Break → retest → entry | Optional arrows / circle / triangle markers on the bars where each of the three criteria confirms. |
+| S/R take-profit level | Yellow/cyan horizontal line while a trade is open (when TP is set). |
+
+Turn it on with **Draw trendlines on chart** (default: on). In **backtest**, lines and markers appear on the test chart the same as live.
+
+The bot does **not** read lines you drew manually — it **computes** lines from swing points (her rules: no pierce, multiple touches) and **draws** them so you can compare to your own markup.
+
 ## Install in cTrader
 
 1. Open **Algo** → **New** → **cBot**.

@@ -82,6 +82,19 @@ namespace cAlgo.Robots
         [Parameter("Allow short", DefaultValue = true)]
         public bool AllowShort { get; set; }
 
+        // —— Chart drawing (same objects you would draw by hand in TradingView) ——
+        [Parameter("Draw trendlines on chart", DefaultValue = true)]
+        public bool DrawLinesOnChart { get; set; }
+
+        [Parameter("Draw swing points", DefaultValue = true)]
+        public bool DrawSwingPoints { get; set; }
+
+        [Parameter("Mark break / retest / entry bars", DefaultValue = true)]
+        public bool MarkSetupSteps { get; set; }
+
+        [Parameter("Extend lines (bars ahead)", DefaultValue = 40, MinValue = 5, MaxValue = 200)]
+        public int LineExtensionBars { get; set; }
+
         private Bars _analysisBars;
         private Bars _structureBars;
         private double _pierceTol;
@@ -90,6 +103,11 @@ namespace cAlgo.Robots
 
         private TrendLine _actionLine;
         private TrendLine _safetyLine;
+        private TrendLine _supportLine;
+        private TrendLine _resistLine;
+        private TrendLine _activeSafetyLine;
+        private List<SwingPoint> _chartSwingHighs = new List<SwingPoint>();
+        private List<SwingPoint> _chartSwingLows = new List<SwingPoint>();
         private SetupState _state = SetupState.Idle;
         private TradeType? _pendingDirection;
         private DateTime _breakBarTime;
@@ -112,12 +130,23 @@ namespace cAlgo.Robots
             _stopBuffer = StopBufferPips * Symbol.PipSize;
         }
 
+        protected override void OnStop()
+        {
+            if (!DrawLinesOnChart)
+                return;
+            RemoveDrawingObjects();
+        }
+
+        /// <summary>OnBar runs once per chart timeframe when the previous candle has fully closed.</summary>
         protected override void OnBar()
         {
+            // Index Bars.Count - 2 is always the last *closed* candle (Count - 1 is still forming).
             if (MaxSpreadPips > 0 && Symbol.Spread / Symbol.PipSize > MaxSpreadPips)
                 return;
 
             RefreshTrendLines();
+            _activeSafetyLine = ResolveSafetyLine();
+            DrawChartOverlays();
 
             if (HasOpenPosition())
             {
@@ -145,10 +174,16 @@ namespace cAlgo.Robots
             var resistLine = BestValidLine(macroResists, false, _analysisBars)
                 ?? BestValidLine(microResists, false, _structureBars);
 
+            _supportLine = supportLine;
+            _resistLine = resistLine;
             _actionLine = supportLine ?? resistLine;
             _safetyLine = resistLine != null && supportLine != null
                 ? (resistLine == _actionLine ? supportLine : resistLine)
                 : (_actionLine == supportLine ? resistLine : supportLine);
+
+            var chartSwings = FindSwings(Bars, SwingStrength, SwingLookback);
+            _chartSwingHighs = chartSwings.Where(s => s.IsHigh).OrderByDescending(s => s.Index).Take(12).ToList();
+            _chartSwingLows = chartSwings.Where(s => !s.IsHigh).OrderByDescending(s => s.Index).Take(12).ToList();
         }
 
         private void EvaluateSetup()
@@ -177,12 +212,14 @@ namespace cAlgo.Robots
                     _state = SetupState.Broken;
                     _pendingDirection = TradeType.Sell;
                     _breakBarTime = Bars.OpenTimes[i];
+                    MarkStep("break", i, ChartIconType.DownArrow, Color.OrangeRed);
                 }
                 else if (bullishBreak && AllowLong)
                 {
                     _state = SetupState.Broken;
                     _pendingDirection = TradeType.Buy;
                     _breakBarTime = Bars.OpenTimes[i];
+                    MarkStep("break", i, ChartIconType.UpArrow, Color.LimeGreen);
                 }
 
                 return;
@@ -199,7 +236,9 @@ namespace cAlgo.Robots
 
                 if (retest && Bars.OpenTimes[i] > _breakBarTime)
                 {
+                    _retestBarTime = Bars.OpenTimes[i];
                     _state = SetupState.Retested;
+                    MarkStep("retest", i, ChartIconType.Circle, Color.Gold);
                     if (!EntryAfterRetestClose)
                         TryEnter(_pendingDirection.Value, i);
                 }
@@ -210,7 +249,8 @@ namespace cAlgo.Robots
             if (_state == SetupState.Retested && _pendingDirection.HasValue && EntryAfterRetestClose)
             {
                 // Entry on the bar after retest confirmation (criteria 3: candle closed respecting retest)
-                TryEnter(_pendingDirection.Value, i);
+                if (Bars.OpenTimes[i] > _retestBarTime)
+                    TryEnter(_pendingDirection.Value, i);
             }
         }
 
@@ -244,6 +284,9 @@ namespace cAlgo.Robots
             {
                 _state = SetupState.Entered;
                 _pendingDirection = null;
+                MarkStep("entry", signalBarIndex,
+                    direction == TradeType.Buy ? ChartIconType.UpTriangle : ChartIconType.DownTriangle,
+                    Color.Cyan);
             }
             else
                 ResetSetup();
@@ -366,6 +409,95 @@ namespace cAlgo.Robots
         {
             _state = SetupState.Idle;
             _pendingDirection = null;
+        }
+
+        private string DrawPrefix => BotLabel + "_";
+
+        private void DrawChartOverlays()
+        {
+            if (!DrawLinesOnChart)
+                return;
+
+            PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.LimeGreen, 2, LineStyle.Solid);
+            PaintTrendLine(DrawPrefix + "res", _resistLine, Color.OrangeRed, 2, LineStyle.Solid);
+            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Gold, 2, LineStyle.Lines);
+
+            if (DrawSwingPoints)
+            {
+                int n = 0;
+                foreach (var s in _chartSwingHighs)
+                {
+                    var id = DrawPrefix + "sh" + n;
+                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.Gray);
+                    n++;
+                }
+
+                n = 0;
+                foreach (var s in _chartSwingLows)
+                {
+                    var id = DrawPrefix + "sl" + n;
+                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.DimGray);
+                    n++;
+                }
+            }
+
+            if (HasOpenPosition())
+            {
+                var pos = Positions.First(p => p.Label == BotLabel && p.SymbolName == SymbolName);
+                if (pos.TakeProfit.HasValue)
+                {
+                    Chart.DrawHorizontalLine(DrawPrefix + "tp", pos.TakeProfit.Value, Color.Cyan, 1, LineStyle.DotsRare);
+                }
+
+                if (pos.StopLoss.HasValue)
+                    Chart.DrawHorizontalLine(DrawPrefix + "sl", pos.StopLoss.Value, Color.Red, 1, LineStyle.Dots);
+            }
+            else
+            {
+                Chart.RemoveObject(DrawPrefix + "tp");
+                Chart.RemoveObject(DrawPrefix + "sl");
+            }
+        }
+
+        private void PaintTrendLine(string id, TrendLine line, Color color, int thickness, LineStyle style)
+        {
+            if (line == null)
+            {
+                Chart.RemoveObject(id);
+                return;
+            }
+
+            int anchor = Math.Max(0, Bars.Count - 2);
+            var tFar = Bars.OpenTimes[anchor].Add(GetBarPeriod().Multiply(LineExtensionBars));
+            double pFar = line.PriceAt(tFar);
+            Chart.DrawTrendLine(id, line.T0, line.P0, tFar, pFar, color, thickness, style);
+        }
+
+        private TimeSpan GetBarPeriod()
+        {
+            if (Bars.Count < 3)
+                return TimeSpan.FromHours(1);
+            return Bars.OpenTimes[Bars.Count - 2] - Bars.OpenTimes[Bars.Count - 3];
+        }
+
+        private void MarkStep(string step, int barIndex, ChartIconType icon, Color color)
+        {
+            if (!MarkSetupSteps)
+                return;
+            double y = step == "break"
+                ? (_pendingDirection == TradeType.Sell ? Bars.HighPrices[barIndex] : Bars.LowPrices[barIndex])
+                : Bars.ClosePrices[barIndex];
+            if (step == "retest")
+                y = Bars.ClosePrices[barIndex];
+            if (step == "entry")
+                y = Bars.ClosePrices[barIndex];
+            var id = DrawPrefix + step + "_" + Bars.OpenTimes[barIndex].Ticks;
+            Chart.DrawIcon(id, icon, Bars.OpenTimes[barIndex], y, color);
+        }
+
+        private void RemoveDrawingObjects()
+        {
+            Chart.RemoveAllObjects();
         }
 
         private static List<SwingPoint> FindSwings(Bars bars, int strength, int lookback)
