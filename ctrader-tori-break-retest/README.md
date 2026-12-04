@@ -36,7 +36,32 @@ This is not a plug-and-play duplicate of hand-drawn charts: trendlines are infer
 
 Turn it on with **Draw trendlines on chart** (default: on). In **backtest**, lines and markers appear on the test chart the same as live.
 
-The bot does **not** read lines you drew manually — it **computes** lines from swing points (her rules: no pierce, multiple touches) and **draws** them so you can compare to your own markup.
+You do **not** draw anything — the cBot **finds** support/resistance trendlines from swings, **draws** them on the chart, and trades only when the rules below pass.
+
+## Entry criteria (locked logic)
+
+All steps use the **last closed candle** on your chart timeframe.
+
+| Step | Rule | Parameter |
+|------|------|-----------|
+| **Lines** | Bot builds support + resistance from top-down swings (no pierce, ≥2 touches). | Analysis / Structure TF, swing strength |
+| **1 · Break** | **Close** through support (short) or resistance (long). | `1 · Break: require candle CLOSE` |
+| **2 · Retest** | After break, price returns, **touches** the **same** line (frozen at break — line does not move during setup), closes **respecting** the new side. | `2 · Retest: touch + close respects` |
+| **3 · Confirm** | **Next** closed candle also closes on the breakout side (no entry on the retest candle itself). | `3 · Entry: only after NEXT candle` |
+| **Cancel** | Line **reclaimed** (false break), or no retest within N bars. | `Cancel setup if line reclaimed` / timeout |
+
+**Short:** support broken down → retest from above → confirm → stop at **opposing** (resistance) safety line.  
+**Long:** resistance broken up → retest from below → confirm → stop at opposing **support** safety line.
+
+## Exit criteria
+
+| Style | Behaviour |
+|-------|-----------|
+| **Opposing trend line only** | Stay in while price respects the **safety** line; exit when a **closed** candle breaks that line (or broker stop hits). Trail stop along the line if enabled. |
+| **Take profit at S/R** | TP at nearest swing S/R cluster (with tick offset); no opposing-line exit unless you pick **Either first**. |
+| **Either first** | Whichever hits first: **TP** or **opposing-line close** (default). |
+
+Parameters: **Exit style**, **Exit: opposing line break uses candle CLOSE**, **Trail stop on new swings**, **Use tighter safety line** (steeper opposing line like her mini/micro YM demo).
 
 ## Install in cTrader
 

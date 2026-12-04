@@ -32,12 +32,18 @@ namespace cAlgo.Robots
         [Parameter("Retest tolerance (pips)", DefaultValue = 5, MinValue = 1)]
         public double RetestTolerancePips { get; set; }
 
-        // —— Entry (3 criteria from video) ——
-        [Parameter("Require candle close for break", DefaultValue = true)]
+        // —— Entry (3 criteria from video; all default ON — do not disable unless backtesting) ——
+        [Parameter("1 · Break: require candle CLOSE through line", DefaultValue = true)]
         public bool BreakOnClose { get; set; }
 
-        [Parameter("Require candle close before entry", DefaultValue = true)]
+        [Parameter("2 · Retest: touch line from far side + close respects", DefaultValue = true)]
+        public bool RetestMustRespectOnClose { get; set; }
+
+        [Parameter("3 · Entry: only after NEXT candle closes respecting", DefaultValue = true)]
         public bool EntryAfterRetestClose { get; set; }
+
+        [Parameter("Cancel setup if line reclaimed (bars)", DefaultValue = 120, MinValue = 10)]
+        public int SetupTimeoutBars { get; set; }
 
         // —— Risk (1–2% from video) ——
         [Parameter("Risk % of equity per trade", DefaultValue = 1.0, MinValue = 0.1, MaxValue = 5)]
@@ -68,6 +74,12 @@ namespace cAlgo.Robots
 
         [Parameter("Trail stop on new swings", DefaultValue = true)]
         public bool TrailStopWithSwings { get; set; }
+
+        [Parameter("Exit: opposing line break uses candle CLOSE", DefaultValue = true)]
+        public bool ExitOnCandleClose { get; set; }
+
+        [Parameter("Exit: lock safety line at entry", DefaultValue = false)]
+        public bool LockSafetyLineAtEntry { get; set; }
 
         // —— Trade control ——
         [Parameter("Label", DefaultValue = "ToriBRT")]
@@ -106,12 +118,16 @@ namespace cAlgo.Robots
         private TrendLine _supportLine;
         private TrendLine _resistLine;
         private TrendLine _activeSafetyLine;
+        private TrendLine _brokenLine;
+        private TrendLine _lockedSafetyLine;
         private List<SwingPoint> _chartSwingHighs = new List<SwingPoint>();
         private List<SwingPoint> _chartSwingLows = new List<SwingPoint>();
         private SetupState _state = SetupState.Idle;
         private TradeType? _pendingDirection;
         private DateTime _breakBarTime;
         private DateTime _retestBarTime;
+        private int _breakBarIndex;
+        private int _barsInSetup;
 
         private enum SetupState
         {
@@ -188,70 +204,151 @@ namespace cAlgo.Robots
 
         private void EvaluateSetup()
         {
-            if (_actionLine == null)
-                return;
-
             int i = Bars.Count - 2;
             if (i < 2)
                 return;
 
-            double lineAtBar = _actionLine.PriceAt( Bars.OpenTimes[i]);
-            double close = Bars.ClosePrices[i];
-            double high = Bars.HighPrices[i];
-            double low = Bars.LowPrices[i];
-
             if (_state == SetupState.Idle)
             {
-                bool bearishBreak = _actionLine.Kind == LineKind.UprisingSupport &&
-                    (BreakOnClose ? close < lineAtBar - _pierceTol : low < lineAtBar - _pierceTol);
-                bool bullishBreak = _actionLine.Kind == LineKind.DownResistance &&
-                    (BreakOnClose ? close > lineAtBar + _pierceTol : high > lineAtBar + _pierceTol);
+                TryDetectBreak(i);
+                return;
+            }
 
-                if (bearishBreak && AllowShort)
-                {
-                    _state = SetupState.Broken;
-                    _pendingDirection = TradeType.Sell;
-                    _breakBarTime = Bars.OpenTimes[i];
-                    MarkStep("break", i, ChartIconType.DownArrow, Color.OrangeRed);
-                }
-                else if (bullishBreak && AllowLong)
-                {
-                    _state = SetupState.Broken;
-                    _pendingDirection = TradeType.Buy;
-                    _breakBarTime = Bars.OpenTimes[i];
-                    MarkStep("break", i, ChartIconType.UpArrow, Color.LimeGreen);
-                }
+            _barsInSetup++;
+            if (_barsInSetup > SetupTimeoutBars)
+            {
+                ResetSetup("timeout");
+                return;
+            }
 
+            if (_brokenLine == null)
+            {
+                ResetSetup("no-line");
+                return;
+            }
+
+            double lineAtBar = _brokenLine.PriceAt(Bars.OpenTimes[i]);
+
+            if (SetupInvalidated(_pendingDirection, lineAtBar, i))
+            {
+                ResetSetup("reclaimed");
                 return;
             }
 
             if (_state == SetupState.Broken && _pendingDirection.HasValue)
             {
-                lineAtBar = _actionLine.PriceAt(Bars.OpenTimes[i]);
-                bool retest = false;
-                if (_pendingDirection == TradeType.Sell)
-                    retest = high >= lineAtBar - _retestTol && close < lineAtBar + _retestTol;
-                else
-                    retest = low <= lineAtBar + _retestTol && close > lineAtBar - _retestTol;
-
-                if (retest && Bars.OpenTimes[i] > _breakBarTime)
+                if (IsRetestBar(_pendingDirection.Value, lineAtBar, i) && Bars.OpenTimes[i] > _breakBarTime)
                 {
                     _retestBarTime = Bars.OpenTimes[i];
                     _state = SetupState.Retested;
                     MarkStep("retest", i, ChartIconType.Circle, Color.Gold);
-                    if (!EntryAfterRetestClose)
+                    if (!EntryAfterRetestClose && ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
                         TryEnter(_pendingDirection.Value, i);
                 }
 
                 return;
             }
 
-            if (_state == SetupState.Retested && _pendingDirection.HasValue && EntryAfterRetestClose)
+            if (_state == SetupState.Retested && _pendingDirection.HasValue)
             {
-                // Entry on the bar after retest confirmation (criteria 3: candle closed respecting retest)
-                if (Bars.OpenTimes[i] > _retestBarTime)
-                    TryEnter(_pendingDirection.Value, i);
+                if (Bars.OpenTimes[i] <= _retestBarTime)
+                    return;
+
+                if (EntryAfterRetestClose)
+                {
+                    if (ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
+                        TryEnter(_pendingDirection.Value, i);
+                    else
+                        ResetSetup("confirm-fail");
+                }
             }
+        }
+
+        private void TryDetectBreak(int i)
+        {
+            double close = Bars.ClosePrices[i];
+            double high = Bars.HighPrices[i];
+            double low = Bars.LowPrices[i];
+
+            if (_supportLine != null && AllowShort)
+            {
+                double line = _supportLine.PriceAt(Bars.OpenTimes[i]);
+                bool broke = BreakOnClose
+                    ? close < line - _pierceTol
+                    : low < line - _pierceTol;
+                if (broke)
+                    BeginBreak(TradeType.Sell, _supportLine, i);
+            }
+
+            if (_state != SetupState.Idle)
+                return;
+
+            if (_resistLine != null && AllowLong)
+            {
+                double line = _resistLine.PriceAt(Bars.OpenTimes[i]);
+                bool broke = BreakOnClose
+                    ? close > line + _pierceTol
+                    : high > line + _pierceTol;
+                if (broke)
+                    BeginBreak(TradeType.Buy, _resistLine, i);
+            }
+        }
+
+        private void BeginBreak(TradeType direction, TrendLine line, int barIndex)
+        {
+            _state = SetupState.Broken;
+            _pendingDirection = direction;
+            _brokenLine = line.Clone();
+            _breakBarTime = Bars.OpenTimes[barIndex];
+            _breakBarIndex = barIndex;
+            _barsInSetup = 0;
+            MarkStep("break", barIndex,
+                direction == TradeType.Sell ? ChartIconType.DownArrow : ChartIconType.UpArrow,
+                direction == TradeType.Sell ? Color.OrangeRed : Color.LimeGreen);
+        }
+
+        /// <summary>Criterion 2: touched from far side; optional close must respect (not blow through).</summary>
+        private bool IsRetestBar(TradeType direction, double lineAtBar, int i)
+        {
+            double close = Bars.ClosePrices[i];
+            double high = Bars.HighPrices[i];
+            double low = Bars.LowPrices[i];
+
+            if (direction == TradeType.Sell)
+            {
+                bool touched = high >= lineAtBar - _retestTol;
+                if (!touched)
+                    return false;
+                if (!RetestMustRespectOnClose)
+                    return true;
+                return close < lineAtBar + _retestTol;
+            }
+
+            bool touchLow = low <= lineAtBar + _retestTol;
+            if (!touchLow)
+                return false;
+            if (!RetestMustRespectOnClose)
+                return true;
+            return close > lineAtBar - _retestTol;
+        }
+
+        /// <summary>Criterion 3 / trade side: close stays on breakout side of the broken line.</summary>
+        private bool ConfirmsTradeSide(TradeType direction, double lineAtBar, int i)
+        {
+            double close = Bars.ClosePrices[i];
+            if (direction == TradeType.Sell)
+                return close < lineAtBar + _pierceTol;
+            return close > lineAtBar - _pierceTol;
+        }
+
+        private bool SetupInvalidated(TradeType? direction, double lineAtBar, int i)
+        {
+            if (!direction.HasValue || i <= _breakBarIndex)
+                return false;
+            double close = Bars.ClosePrices[i];
+            if (direction == TradeType.Sell)
+                return close > lineAtBar + _retestTol * 2;
+            return close < lineAtBar - _retestTol * 2;
         }
 
         private void TryEnter(TradeType direction, int signalBarIndex)
@@ -283,7 +380,9 @@ namespace cAlgo.Robots
             if (result.IsSuccessful)
             {
                 _state = SetupState.Entered;
+                _lockedSafetyLine = LockSafetyLineAtEntry ? ResolveSafetyLine()?.Clone() : null;
                 _pendingDirection = null;
+                _brokenLine = null;
                 MarkStep("entry", signalBarIndex,
                     direction == TradeType.Buy ? ChartIconType.UpTriangle : ChartIconType.DownTriangle,
                     Color.Cyan);
@@ -306,8 +405,11 @@ namespace cAlgo.Robots
 
         private TrendLine ResolveSafetyLine()
         {
+            if (_lockedSafetyLine != null)
+                return _lockedSafetyLine;
+
             if (!UseTighterSafetyLine || _safetyLine == null)
-                return _safetyLine ?? _actionLine;
+                return OpposingLineForPendingTrade() ?? _safetyLine;
 
             var swings = FindSwings(_structureBars, SwingStrength, 40);
             TradeType? dir = _pendingDirection;
@@ -335,7 +437,19 @@ namespace cAlgo.Robots
                 }
             }
 
-            return _safetyLine ?? _actionLine;
+            return OpposingLineForPendingTrade() ?? _safetyLine;
+        }
+
+        private TrendLine OpposingLineForPendingTrade()
+        {
+            TradeType? dir = _pendingDirection;
+            if (HasOpenPosition())
+                dir = Positions.First(p => p.Label == BotLabel && p.SymbolName == SymbolName).TradeType;
+            if (dir == TradeType.Sell)
+                return _resistLine ?? _safetyLine;
+            if (dir == TradeType.Buy)
+                return _supportLine ?? _safetyLine;
+            return _safetyLine;
         }
 
         private double? ComputeTakeProfit(TradeType direction, double entry)
@@ -364,15 +478,30 @@ namespace cAlgo.Robots
             double line = safety.PriceAt(Bars.OpenTimes[i]);
             double close = Bars.ClosePrices[i];
 
-            if (ExitMode == ExitStyle.OpposingTrendLineOnly || ExitMode == ExitStyle.EitherFirst)
+            bool checkOpposingLine = ExitMode == ExitStyle.OpposingTrendLineOnly
+                || ExitMode == ExitStyle.EitherFirst;
+            if (checkOpposingLine)
             {
-                bool lineBroken = pos.TradeType == TradeType.Buy
-                    ? close < line - _pierceTol
-                    : close > line + _pierceTol;
+                bool lineBroken;
+                if (ExitOnCandleClose)
+                {
+                    lineBroken = pos.TradeType == TradeType.Buy
+                        ? close < line - _pierceTol
+                        : close > line + _pierceTol;
+                }
+                else
+                {
+                    double high = Bars.HighPrices[i];
+                    double low = Bars.LowPrices[i];
+                    lineBroken = pos.TradeType == TradeType.Buy
+                        ? low < line - _pierceTol
+                        : high > line + _pierceTol;
+                }
+
                 if (lineBroken)
                 {
                     ClosePosition(pos);
-                    ResetSetup();
+                    ResetSetup("exit-line");
                     return;
                 }
             }
@@ -405,10 +534,14 @@ namespace cAlgo.Robots
         private bool HasOpenPosition() =>
             Positions.Any(p => p.Label == BotLabel && p.SymbolName == SymbolName);
 
-        private void ResetSetup()
+        private void ResetSetup(string reason = null)
         {
             _state = SetupState.Idle;
             _pendingDirection = null;
+            _brokenLine = null;
+            _barsInSetup = 0;
+            if (!HasOpenPosition())
+                _lockedSafetyLine = null;
         }
 
         private string DrawPrefix => BotLabel + "_";
@@ -420,6 +553,7 @@ namespace cAlgo.Robots
 
             PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.LimeGreen, 2, LineStyle.Solid);
             PaintTrendLine(DrawPrefix + "res", _resistLine, Color.OrangeRed, 2, LineStyle.Solid);
+            PaintTrendLine(DrawPrefix + "broken", _brokenLine, Color.White, 3, LineStyle.Solid);
             PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Gold, 2, LineStyle.Lines);
 
             if (DrawSwingPoints)
@@ -468,7 +602,8 @@ namespace cAlgo.Robots
             }
 
             int anchor = Math.Max(0, Bars.Count - 2);
-            var tFar = Bars.OpenTimes[anchor].Add(GetBarPeriod().Multiply(LineExtensionBars));
+            var period = GetBarPeriod();
+            var tFar = Bars.OpenTimes[anchor].AddTicks(period.Ticks * LineExtensionBars);
             double pFar = line.PriceAt(tFar);
             Chart.DrawTrendLine(id, line.T0, line.P0, tFar, pFar, color, thickness, style);
         }
@@ -497,7 +632,11 @@ namespace cAlgo.Robots
 
         private void RemoveDrawingObjects()
         {
-            Chart.RemoveAllObjects();
+            var toRemove = Chart.Objects.Where(o => o.Name != null && o.Name.StartsWith(DrawPrefix, StringComparison.Ordinal))
+                .Select(o => o.Name)
+                .ToList();
+            foreach (var name in toRemove)
+                Chart.RemoveObject(name);
         }
 
         private static List<SwingPoint> FindSwings(Bars bars, int strength, int lookback)
@@ -617,6 +756,19 @@ namespace cAlgo.Robots
                 if (Math.Abs(dtLine) < 1)
                     return P0;
                 return P0 + (P1 - P0) * (dt / dtLine);
+            }
+
+            public TrendLine Clone()
+            {
+                return new TrendLine
+                {
+                    T0 = T0,
+                    P0 = P0,
+                    T1 = T1,
+                    P1 = P1,
+                    Kind = Kind,
+                    Slope = Slope
+                };
             }
 
             private bool IsPierceFree(Bars bars, double pierceTol)
