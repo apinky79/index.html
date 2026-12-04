@@ -1,37 +1,51 @@
-# cTrader build checklist
+# Fix cTrader build errors (7 errors)
 
-## Class name must match the robot
+## Step 1 — Match your bot name (most common)
 
-In cTrader Algo, the **public class name** must match your **.cs file / robot name**.
+In cTrader Algo, click your robot in the tree and read the **class name** (e.g. `grokbot`).
 
-If your file is `grok bot.cs`, either:
-
-1. Rename the robot in cTrader to **`ToriBreakRetestBot`** and paste this file as **`ToriBreakRetestBot.cs`**, **or**
-2. Change the first line of the class to match your file, e.g. if cTrader named the class `grokbot`:
+In the `.cs` file, the line must match **exactly**:
 
 ```csharp
-public class grokbot : Robot
+namespace cAlgo
+{
+    public partial class grokbot : Robot   // same as your project
 ```
 
-(Use the exact name cTrader shows in the project tree.)
+Use **`grokbot.cs`** from this folder if your project is named **grokbot**, or rename `ToriBreakRetestBot` → `grokbot` in one place.
 
-## Common fixes (7-error builds)
+## Step 2 — Replace the whole file
 
-| Issue | Fix in latest `ToriBreakRetestBot.cs` |
-|--------|--------------------------------------|
-| `TrendLine` conflicts with cTrader API | Renamed to **`ToriTrendLine`** |
-| Nested enums in robot class | Moved to **`ToriMarketPreset`**, **`ToriExitStyle`** |
-| `ModifyPosition` obsolete | Added **`ProtectionType.Absolute`** |
-| `ExecuteMarketOrder` SL/TP | Pass **pips**, not prices |
-| `Chart.Objects` / `LineStyle.Lines` | Removed; use tracked object names |
-| `ChartIconType.Circle` | Uses **`Star`** for retest marker |
+Do not merge old and new. **Select all** in your `.cs` → paste **`grokbot.cs`** or **`ToriBreakRetestBot.cs`** → Build.
 
-## Build steps
+## Step 3 — Duplicate parameters (often exactly 7+ CS0102 errors)
 
-1. Replace entire `.cs` with latest from repo.
-2. **Build** in Algo.
-3. If errors remain, copy the **full error list** (code + line) from the Build tab.
+New cTrader projects sometimes define parameters **twice**:
 
-## cTrader version
+1. In **`[Parameter]` properties** in your `.cs`
+2. In a **generated** partial class / `config.json`
 
-**ProtectionType** needs **cTrader 5.1+**. Update cTrader if that type is “not found”.
+**Fix:** In the Algo project, delete the **auto-generated** parameter properties from the thin template file, **or** remove all `[Parameter]` lines from our paste (keep only the logic). You must have parameters defined in **one** place only.
+
+## Step 4 — Paste the 7 errors if it still fails
+
+In Algo → **Build**, copy **every** line (example):
+
+```
+CS0102: The type 'grokbot' already contains a definition for 'RiskPercent'
+```
+
+Send those lines — they map to one fix.
+
+## Already fixed in latest sources
+
+- `namespace cAlgo` + `partial class` (template default)
+- `ToriTrendLine` (not `TrendLine` — clashes with API)
+- `ModifyPosition(..., ProtectionType.Absolute)`
+- `ExecuteMarketOrder` uses **pips** for SL/TP
+- `Chart.DrawIcon` uses **bar index** overload
+- Simpler `DrawHorizontalLine(name, price, color)` overload
+
+## Turn off chart drawing
+
+Set **`Draw trendlines on chart`** = **false** in parameters (reduces chart API use). Trading logic still runs.

@@ -1,13 +1,13 @@
 // Tori Trades–style break & retest trendline cBot (cTrader)
-// Video: https://youtu.be/zai2jojP1hY — top-down trendlines, 3-step entry, safety-line risk, two exit styles.
-// Attach to your trading timeframe (e.g. Hour). Higher TFs are loaded via parameters.
+// Video: https://youtu.be/zai2jojP1hY
+// IMPORTANT: public class name must match your cBot file (e.g. grokbot, ToriBreakRetestBot).
 
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using cAlgo.API;
 
-namespace cAlgo.Robots
+namespace cAlgo
 {
     public enum ToriMarketPreset
     {
@@ -26,8 +26,8 @@ namespace cAlgo.Robots
         EitherFirst
     }
 
-    [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None, AddIndicators = false)]
-    public class ToriBreakRetestBot : Robot
+    [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
+    public partial class ToriBreakRetestBot : Robot
     {
         [Parameter("Market preset (tolerances)", DefaultValue = ToriMarketPreset.Auto)]
         public ToriMarketPreset Market { get; set; }
@@ -52,13 +52,13 @@ namespace cAlgo.Robots
         public double RetestTolerancePips { get; set; }
 
         // —— Entry (3 criteria from video; all default ON — do not disable unless backtesting) ——
-        [Parameter("1 · Break: require candle CLOSE through line", DefaultValue = true)]
+        [Parameter("1 Break on candle CLOSE", DefaultValue = true)]
         public bool BreakOnClose { get; set; }
 
-        [Parameter("2 · Retest: touch line from far side + close respects", DefaultValue = true)]
+        [Parameter("2 Retest touch and close respects", DefaultValue = true)]
         public bool RetestMustRespectOnClose { get; set; }
 
-        [Parameter("3 · Entry: only after NEXT candle closes respecting", DefaultValue = true)]
+        [Parameter("3 Entry after NEXT candle close", DefaultValue = true)]
         public bool EntryAfterRetestClose { get; set; }
 
         [Parameter("Cancel setup if line reclaimed (bars)", DefaultValue = 120, MinValue = 10)]
@@ -260,7 +260,7 @@ namespace cAlgo.Robots
                 {
                     _retestBarTime = Bars.OpenTimes[i];
                     _state = SetupState.Retested;
-                    MarkStep("retest", i, ChartIconType.Star, Color.Goldenrod);
+                    MarkStep("retest", i, ChartIconType.Star, Color.Yellow);
                     if (!EntryAfterRetestClose && ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
                         TryEnter(_pendingDirection.Value, i);
                 }
@@ -319,7 +319,7 @@ namespace cAlgo.Robots
             _barsInSetup = 0;
             MarkStep("break", barIndex,
                 direction == TradeType.Sell ? ChartIconType.DownArrow : ChartIconType.UpArrow,
-                direction == TradeType.Sell ? Color.OrangeRed : Color.LimeGreen);
+                direction == TradeType.Sell ? Color.Red : Color.Green);
         }
 
         /// <summary>Criterion 2: touched from far side; optional close must respect (not blow through).</summary>
@@ -412,7 +412,7 @@ namespace cAlgo.Robots
                 _brokenLine = null;
                 MarkStep("entry", signalBarIndex,
                     direction == TradeType.Buy ? ChartIconType.UpTriangle : ChartIconType.DownTriangle,
-                    Color.Cyan);
+                    Color.Blue);
             }
             else
                 ResetSetup();
@@ -540,7 +540,7 @@ namespace cAlgo.Robots
                     ? (!pos.StopLoss.HasValue || newStop > pos.StopLoss.Value)
                     : (!pos.StopLoss.HasValue || newStop < pos.StopLoss.Value);
                 if (improves)
-                    ModifyPosition(pos, newStop, pos.TakeProfit, ProtectionType.Absolute);
+                    ModifyPositionStop(pos, newStop, pos.TakeProfit);
             }
         }
 
@@ -560,6 +560,11 @@ namespace cAlgo.Robots
 
         private bool HasOpenPosition() =>
             Positions.Any(p => p.Label == BotLabel && p.SymbolName == SymbolName);
+
+        private void ModifyPositionStop(Position pos, double? stopLoss, double? takeProfit)
+        {
+            ModifyPosition(pos, stopLoss, takeProfit, ProtectionType.Absolute);
+        }
 
         private void ResetSetup(string reason = null)
         {
@@ -635,10 +640,10 @@ namespace cAlgo.Robots
             if (!DrawLinesOnChart)
                 return;
 
-            PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.LimeGreen, 2, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "res", _resistLine, Color.OrangeRed, 2, LineStyle.Solid);
+            PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.Green, 2, LineStyle.Solid);
+            PaintTrendLine(DrawPrefix + "res", _resistLine, Color.Red, 2, LineStyle.Solid);
             PaintTrendLine(DrawPrefix + "broken", _brokenLine, Color.White, 3, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Goldenrod, 2, LineStyle.DotsRare);
+            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Yellow, 2, LineStyle.Dots);
 
             if (DrawSwingPoints)
             {
@@ -646,7 +651,8 @@ namespace cAlgo.Robots
                 foreach (var s in _chartSwingHighs)
                 {
                     var id = DrawPrefix + "sh" + n;
-                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.Gray);
+                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Index, s.Price, Color.Gray);
+                    TrackDrawnObject(id);
                     n++;
                 }
 
@@ -654,7 +660,8 @@ namespace cAlgo.Robots
                 foreach (var s in _chartSwingLows)
                 {
                     var id = DrawPrefix + "sl" + n;
-                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Time, s.Price, Color.Silver);
+                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Index, s.Price, Color.Gray);
+                    TrackDrawnObject(id);
                     n++;
                 }
             }
@@ -663,12 +670,10 @@ namespace cAlgo.Robots
             {
                 var pos = Positions.First(p => p.Label == BotLabel && p.SymbolName == SymbolName);
                 if (pos.TakeProfit.HasValue)
-                {
-                    Chart.DrawHorizontalLine(DrawPrefix + "tp", pos.TakeProfit.Value, Color.Cyan, 1, LineStyle.DotsRare);
-                }
+                    Chart.DrawHorizontalLine(DrawPrefix + "tp", pos.TakeProfit.Value, Color.Blue);
 
                 if (pos.StopLoss.HasValue)
-                    Chart.DrawHorizontalLine(DrawPrefix + "sl", pos.StopLoss.Value, Color.Red, 1, LineStyle.Dots);
+                    Chart.DrawHorizontalLine(DrawPrefix + "sl", pos.StopLoss.Value, Color.Red);
             }
             else
             {
@@ -718,7 +723,7 @@ namespace cAlgo.Robots
             if (step == "entry")
                 y = Bars.ClosePrices[barIndex];
             var id = DrawPrefix + step + "_" + Bars.OpenTimes[barIndex].Ticks;
-            Chart.DrawIcon(id, icon, Bars.OpenTimes[barIndex], y, color);
+            Chart.DrawIcon(id, icon, barIndex, y, color);
             TrackDrawnObject(id);
         }
 
