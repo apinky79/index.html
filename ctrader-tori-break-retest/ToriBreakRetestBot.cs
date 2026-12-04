@@ -254,13 +254,9 @@ namespace cAlgo.Robots
                 if (Bars.OpenTimes[i] <= _retestBarTime)
                     return;
 
-                if (EntryAfterRetestClose)
-                {
-                    if (ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
-                        TryEnter(_pendingDirection.Value, i);
-                    else
-                        ResetSetup("confirm-fail");
-                }
+                if (EntryAfterRetestClose
+                    && ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
+                    TryEnter(_pendingDirection.Value, i);
             }
         }
 
