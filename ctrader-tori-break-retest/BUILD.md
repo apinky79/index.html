@@ -1,51 +1,41 @@
-# Fix cTrader build errors (7 errors)
+# Fix 9 build errors in cTrader
 
-## Step 1 — Match your bot name (most common)
+## Use this file only
 
-In cTrader Algo, click your robot in the tree and read the **class name** (e.g. `grokbot`).
+**Full trading code (no chart drawing — fewer API errors):**
 
-In the `.cs` file, the line must match **exactly**:
+`grokbot.cs`
+
+Raw copy link:  
+https://raw.githubusercontent.com/apinky79/index.html/cursor/tori-break-retest-cbot-0d5c/ctrader-tori-break-retest/grokbot.cs
+
+### Install steps
+
+1. In cTrader **Algo**, open your robot (e.g. **grokbot**).
+2. In the file tree, open **every** `.cs` file under that robot.
+3. **Delete** any extra template file that still has empty `OnStart` / `OnBar` (keep **one** file only).
+4. In the remaining file: **Select all → Paste** the full contents of **`grokbot.cs`** from the link above.
+5. Confirm the class line matches your project:
 
 ```csharp
-namespace cAlgo
-{
-    public partial class grokbot : Robot   // same as your project
+public class grokbot : Robot
 ```
 
-Use **`grokbot.cs`** from this folder if your project is named **grokbot**, or rename `ToriBreakRetestBot` → `grokbot` in one place.
+(Rename `grokbot` if your bot uses a different name.)
 
-## Step 2 — Replace the whole file
+6. **Build**.
 
-Do not merge old and new. **Select all** in your `.cs` → paste **`grokbot.cs`** or **`ToriBreakRetestBot.cs`** → Build.
+## If you still see 9 × `CS0102` (“already contains a definition”)
 
-## Step 3 — Duplicate parameters (often exactly 7+ CS0102 errors)
+cTrader still has **two copies** of the same parameters or methods.
 
-New cTrader projects sometimes define parameters **twice**:
+- Remove the **second** `.cs` file from the robot folder, **or**
+- In the thin template file, delete **all** `[Parameter]` properties and empty `OnStart`/`OnBar` so only your pasted file remains.
 
-1. In **`[Parameter]` properties** in your `.cs`
-2. In a **generated** partial class / `config.json`
+## If you see `ProtectionType` not found
 
-**Fix:** In the Algo project, delete the **auto-generated** parameter properties from the thin template file, **or** remove all `[Parameter]` lines from our paste (keep only the logic). You must have parameters defined in **one** place only.
+Update **cTrader desktop** to the latest version (5.1+).
 
-## Step 4 — Paste the 7 errors if it still fails
+## Send exact errors
 
-In Algo → **Build**, copy **every** line (example):
-
-```
-CS0102: The type 'grokbot' already contains a definition for 'RiskPercent'
-```
-
-Send those lines — they map to one fix.
-
-## Already fixed in latest sources
-
-- `namespace cAlgo` + `partial class` (template default)
-- `ToriTrendLine` (not `TrendLine` — clashes with API)
-- `ModifyPosition(..., ProtectionType.Absolute)`
-- `ExecuteMarketOrder` uses **pips** for SL/TP
-- `Chart.DrawIcon` uses **bar index** overload
-- Simpler `DrawHorizontalLine(name, price, color)` overload
-
-## Turn off chart drawing
-
-Set **`Draw trendlines on chart`** = **false** in parameters (reduces chart API use). Trading logic still runs.
+Copy all lines from the Build tab (CS code + message + line number) and share them for a targeted fix.

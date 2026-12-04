@@ -1,6 +1,6 @@
-// Tori Trades–style break & retest trendline cBot (cTrader)
-// Video: https://youtu.be/zai2jojP1hY
-// IMPORTANT: public class name must match your cBot file (e.g. grokbot, grokbot).
+// Tori Trades break & retest cBot — paste this ENTIRE file as your ONLY .cs in the robot project.
+// Class name must match cTrader (below: grokbot). Rename class if your project uses another name.
+#nullable disable
 
 using System;
 using System.Collections.Generic;
@@ -27,16 +27,16 @@ namespace cAlgo
     }
 
     [Robot(TimeZone = TimeZones.UTC, AccessRights = AccessRights.None)]
-    public partial class grokbot : Robot
+    public class grokbot : Robot
     {
         [Parameter("Market preset (tolerances)", DefaultValue = ToriMarketPreset.Auto)]
         public ToriMarketPreset Market { get; set; }
 
         // —— Timeframes (top-down: set Structure ≥ Analysis ≥ chart TF) ——
-        [Parameter("Analysis Time Frame", DefaultValue = "Daily")]
+        [Parameter("Analysis Time Frame", DefaultValue = TimeFrame.Daily)]
         public TimeFrame AnalysisTimeFrame { get; set; }
 
-        [Parameter("Structure Time Frame", DefaultValue = "Hour4")]
+        [Parameter("Structure Time Frame", DefaultValue = TimeFrame.Hour4)]
         public TimeFrame StructureTimeFrame { get; set; }
 
         [Parameter("Swing strength (bars each side)", DefaultValue = 3, MinValue = 2, MaxValue = 10)]
@@ -111,19 +111,6 @@ namespace cAlgo
         [Parameter("Allow short", DefaultValue = true)]
         public bool AllowShort { get; set; }
 
-        // —— Chart drawing (same objects you would draw by hand in TradingView) ——
-        [Parameter("Draw trendlines on chart", DefaultValue = true)]
-        public bool DrawLinesOnChart { get; set; }
-
-        [Parameter("Draw swing points", DefaultValue = true)]
-        public bool DrawSwingPoints { get; set; }
-
-        [Parameter("Mark break / retest / entry bars", DefaultValue = true)]
-        public bool MarkSetupSteps { get; set; }
-
-        [Parameter("Extend lines (bars ahead)", DefaultValue = 40, MinValue = 5, MaxValue = 200)]
-        public int LineExtensionBars { get; set; }
-
         private Bars _analysisBars;
         private Bars _structureBars;
         private double _pierceTol;
@@ -140,9 +127,6 @@ namespace cAlgo
         private ToriTrendLine _activeSafetyLine;
         private ToriTrendLine _brokenLine;
         private ToriTrendLine _lockedSafetyLine;
-        private readonly List<string> _drawnObjectNames = new List<string>();
-        private List<SwingPoint> _chartSwingHighs = new List<SwingPoint>();
-        private List<SwingPoint> _chartSwingLows = new List<SwingPoint>();
         private SetupState _state = SetupState.Idle;
         private TradeType? _pendingDirection;
         private DateTime _breakBarTime;
@@ -165,14 +149,6 @@ namespace cAlgo
             ApplyMarketPreset();
         }
 
-        protected override void OnStop()
-        {
-            if (!DrawLinesOnChart)
-                return;
-            RemoveDrawingObjects();
-        }
-
-        /// <summary>OnBar runs once per chart timeframe when the previous candle has fully closed.</summary>
         protected override void OnBar()
         {
             // Index Bars.Count - 2 is always the last *closed* candle (Count - 1 is still forming).
@@ -181,7 +157,6 @@ namespace cAlgo
 
             RefreshTrendLines();
             _activeSafetyLine = ResolveSafetyLine();
-            DrawChartOverlays();
 
             if (HasOpenPosition())
             {
@@ -216,9 +191,6 @@ namespace cAlgo
                 ? (resistLine == _actionLine ? supportLine : resistLine)
                 : (_actionLine == supportLine ? resistLine : supportLine);
 
-            var chartSwings = FindSwings(Bars, SwingStrength, SwingLookback);
-            _chartSwingHighs = chartSwings.Where(s => s.IsHigh).OrderByDescending(s => s.Index).Take(12).ToList();
-            _chartSwingLows = chartSwings.Where(s => !s.IsHigh).OrderByDescending(s => s.Index).Take(12).ToList();
         }
 
         private void EvaluateSetup()
@@ -260,7 +232,6 @@ namespace cAlgo
                 {
                     _retestBarTime = Bars.OpenTimes[i];
                     _state = SetupState.Retested;
-                    MarkStep("retest", i, ChartIconType.Star, Color.Yellow);
                     if (!EntryAfterRetestClose && ConfirmsTradeSide(_pendingDirection.Value, lineAtBar, i))
                         TryEnter(_pendingDirection.Value, i);
                 }
@@ -317,9 +288,6 @@ namespace cAlgo
             _breakBarTime = Bars.OpenTimes[barIndex];
             _breakBarIndex = barIndex;
             _barsInSetup = 0;
-            MarkStep("break", barIndex,
-                direction == TradeType.Sell ? ChartIconType.DownArrow : ChartIconType.UpArrow,
-                direction == TradeType.Sell ? Color.Red : Color.Green);
         }
 
         /// <summary>Criterion 2: touched from far side; optional close must respect (not blow through).</summary>
@@ -410,9 +378,6 @@ namespace cAlgo
                 _lockedSafetyLine = LockSafetyLineAtEntry ? ResolveSafetyLine()?.Clone() : null;
                 _pendingDirection = null;
                 _brokenLine = null;
-                MarkStep("entry", signalBarIndex,
-                    direction == TradeType.Buy ? ChartIconType.UpTriangle : ChartIconType.DownTriangle,
-                    Color.Blue);
             }
             else
                 ResetSetup();
@@ -631,107 +596,6 @@ namespace cAlgo
             if (s.Contains("WTI") || s.Contains("USOIL") || s.Contains("XTI") || s.Contains("OIL"))
                 return ToriMarketPreset.WtiUsd;
             return ToriMarketPreset.Custom;
-        }
-
-        private string DrawPrefix => BotLabel + "_";
-
-        private void DrawChartOverlays()
-        {
-            if (!DrawLinesOnChart)
-                return;
-
-            PaintTrendLine(DrawPrefix + "sup", _supportLine, Color.Green, 2, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "res", _resistLine, Color.Red, 2, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "broken", _brokenLine, Color.White, 3, LineStyle.Solid);
-            PaintTrendLine(DrawPrefix + "safety", _activeSafetyLine, Color.Yellow, 2, LineStyle.Dots);
-
-            if (DrawSwingPoints)
-            {
-                int n = 0;
-                foreach (var s in _chartSwingHighs)
-                {
-                    var id = DrawPrefix + "sh" + n;
-                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Index, s.Price, Color.Gray);
-                    TrackDrawnObject(id);
-                    n++;
-                }
-
-                n = 0;
-                foreach (var s in _chartSwingLows)
-                {
-                    var id = DrawPrefix + "sl" + n;
-                    Chart.DrawIcon(id, ChartIconType.Diamond, s.Index, s.Price, Color.Gray);
-                    TrackDrawnObject(id);
-                    n++;
-                }
-            }
-
-            if (HasOpenPosition())
-            {
-                var pos = Positions.First(p => p.Label == BotLabel && p.SymbolName == SymbolName);
-                if (pos.TakeProfit.HasValue)
-                    Chart.DrawHorizontalLine(DrawPrefix + "tp", pos.TakeProfit.Value, Color.Blue);
-
-                if (pos.StopLoss.HasValue)
-                    Chart.DrawHorizontalLine(DrawPrefix + "sl", pos.StopLoss.Value, Color.Red);
-            }
-            else
-            {
-                Chart.RemoveObject(DrawPrefix + "tp");
-                Chart.RemoveObject(DrawPrefix + "sl");
-            }
-        }
-
-        private void PaintTrendLine(string id, ToriTrendLine line, Color color, int thickness, LineStyle style)
-        {
-            if (line == null)
-            {
-                Chart.RemoveObject(id);
-                return;
-            }
-
-            int anchor = Math.Max(0, Bars.Count - 2);
-            var period = GetBarPeriod();
-            var tFar = Bars.OpenTimes[anchor].AddTicks(period.Ticks * LineExtensionBars);
-            double pFar = line.PriceAt(tFar);
-            Chart.DrawTrendLine(id, line.T0, line.P0, tFar, pFar, color, thickness, style);
-            TrackDrawnObject(id);
-        }
-
-        private void TrackDrawnObject(string id)
-        {
-            if (!_drawnObjectNames.Contains(id))
-                _drawnObjectNames.Add(id);
-        }
-
-        private TimeSpan GetBarPeriod()
-        {
-            if (Bars.Count < 3)
-                return TimeSpan.FromHours(1);
-            return Bars.OpenTimes[Bars.Count - 2] - Bars.OpenTimes[Bars.Count - 3];
-        }
-
-        private void MarkStep(string step, int barIndex, ChartIconType icon, Color color)
-        {
-            if (!MarkSetupSteps)
-                return;
-            double y = step == "break"
-                ? (_pendingDirection == TradeType.Sell ? Bars.HighPrices[barIndex] : Bars.LowPrices[barIndex])
-                : Bars.ClosePrices[barIndex];
-            if (step == "retest")
-                y = Bars.ClosePrices[barIndex];
-            if (step == "entry")
-                y = Bars.ClosePrices[barIndex];
-            var id = DrawPrefix + step + "_" + Bars.OpenTimes[barIndex].Ticks;
-            Chart.DrawIcon(id, icon, barIndex, y, color);
-            TrackDrawnObject(id);
-        }
-
-        private void RemoveDrawingObjects()
-        {
-            foreach (var name in _drawnObjectNames)
-                Chart.RemoveObject(name);
-            _drawnObjectNames.Clear();
         }
 
         private static List<SwingPoint> FindSwings(Bars bars, int strength, int lookback)
